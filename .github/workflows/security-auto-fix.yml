@@ -256,7 +256,7 @@ jobs:
 
   create-pr:
     needs: [prepare, test]
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'audit')) && needs.prepare.result == 'success' && (needs.prepare.outputs.changed == 'true' || needs.prepare.outputs.changed == 'false') && needs.test.result == 'success' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'audit')) && needs.prepare.result == 'success' && (needs.prepare.outputs.changed == 'true' || needs.prepare.outputs.changed == 'false') && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

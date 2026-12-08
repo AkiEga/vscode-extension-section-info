@@ -3,6 +3,21 @@ name: Security auto-fix
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Run the security audit or verify an existing PR
+        type: choice
+        options: [audit, verify-pr]
+        default: audit
+        required: true
+      pr_number:
+        description: PR number (verify-pr only)
+        type: string
+        required: false
+      head_sha:
+        description: Full current PR head SHA (verify-pr only)
+        type: string
+        required: false
   schedule:
     - cron: '0 3 * * 1'
 
@@ -14,8 +29,141 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate-dispatch:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Validate manual inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          RUN_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$RUN_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "Run the manual workflow from the default branch."
+            exit 1
+          fi
+          case "$MODE" in
+            audit)
+              if [ -n "$PR_NUMBER" ] || [ -n "$HEAD_SHA" ]; then
+                echo "PR inputs are only valid in verify-pr mode."
+                exit 1
+              fi
+              ;;
+            verify-pr)
+              if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "Provide a PR number and its full lowercase 40-character head SHA."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "Unknown manual mode."
+              exit 1
+              ;;
+          esac
+
+  resolve-pr:
+    needs: validate-dispatch
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-pr' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      base_sha: ${{ steps.pr.outputs.base_sha }}
+    steps:
+      - name: Check PR identity
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          if ! jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
+            '.state == "open" and .head.sha == $sha and .base.repo.full_name == $repo' <<< "$pr" >/dev/null; then
+            echo "The PR must be open in this repository and match the supplied head SHA."
+            exit 1
+          fi
+          base_sha=$(jq -er '.base.sha' <<< "$pr")
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+
+  verify-pr:
+    needs: resolve-pr
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-pr' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ inputs.pr_number }}/head
+          persist-credentials: false
+      - name: Confirm checked-out SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.head_sha }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]; then
+            echo "The PR head changed before checkout."
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci --no-audit --no-fund
+      - name: Run VS Code extension tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm test
+      - name: Run VS Code extension tests (Windows)
+        if: runner.os == 'Windows'
+        run: npm test
+
+  verify-pr-result:
+    needs: [resolve-pr, verify-pr]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'verify-pr' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check results and current PR state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BASE_SHA: ${{ needs.resolve-pr.outputs.base_sha }}
+          RESOLVE_RESULT: ${{ needs.resolve-pr.result }}
+          TEST_RESULT: ${{ needs.verify-pr.result }}
+        run: |
+          if [ "$RESOLVE_RESULT" != success ] || [ "$TEST_RESULT" != success ]; then
+            echo "PR identity validation or at least one platform test failed."
+            exit 1
+          fi
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          if ! jq -e --arg head "$HEAD_SHA" --arg base "$BASE_SHA" --arg repo "$GITHUB_REPOSITORY" \
+            '.state == "open" and .head.sha == $head and .base.sha == $base and .base.repo.full_name == $repo' <<< "$pr" >/dev/null; then
+            echo "The PR head or base changed during testing; rerun verification."
+            exit 1
+          fi
+          {
+            echo "## Manual PR verification"
+            echo "- PR: #$PR_NUMBER"
+            echo "- Tested head: \`$HEAD_SHA\`"
+            echo "- Base at verification: \`$BASE_SHA\`"
+            echo "- Windows and Linux tests passed for the PR head."
+            echo "- This is not a PR check and does not test the merge commit."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   prepare:
-    if: github.event_name != 'pull_request'
+    needs: validate-dispatch
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'audit' && needs.validate-dispatch.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -108,7 +256,7 @@ jobs:
 
   create-pr:
     needs: [prepare, test]
-    if: ${{ github.event_name != 'pull_request' && needs.prepare.result == 'success' && (needs.prepare.outputs.changed == 'true' || needs.prepare.outputs.changed == 'false') && needs.test.result == 'success' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'audit')) && needs.prepare.result == 'success' && (needs.prepare.outputs.changed == 'true' || needs.prepare.outputs.changed == 'false') && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

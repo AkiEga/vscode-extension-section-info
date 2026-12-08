@@ -43,5 +43,14 @@ platform checks performed before creation are recorded in the originating
 workflow run. If the default branch changes during validation, rerun the
 workflow.
 
+To verify an existing PR without running the audit or changing a PR, dispatch
+the workflow from the default branch with `mode=verify-pr`, `pr_number`, and
+the full current `head_sha`. The workflow checks the PR identity, tests that
+head on Windows and Linux without persisted checkout credentials, and fails if
+either test fails or the head or base changes before the final check. The run
+summary records both SHAs. Recheck them before relying on the result: the PR
+may change after the run. This tests the PR head, not its merge commit, and a
+manual run is not a PR status check or a replacement for required checks.
+
 For local Linux testing, `scripts/security-auto-fix.sh` requires Node.js, npm
 and `xvfb-run`. It updates the lockfile and propagates install and test failures.

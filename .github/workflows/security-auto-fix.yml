@@ -75,7 +75,7 @@ jobs:
 
   test:
     needs: prepare
-    if: ${{ always() && (github.event_name == 'pull_request' || (needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true')) }}
+    if: ${{ always() && (github.event_name == 'pull_request' || (needs.prepare.result == 'success' && (needs.prepare.outputs.changed == 'true' || needs.prepare.outputs.changed == 'false'))) }}
     permissions:
       contents: read
     strategy:
@@ -90,7 +90,7 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.sha || needs.prepare.outputs.base_sha }}
           persist-credentials: false
       - name: Download candidate lockfile
-        if: github.event_name != 'pull_request'
+        if: ${{ github.event_name != 'pull_request' && needs.prepare.outputs.changed == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: security-lockfile
@@ -108,7 +108,7 @@ jobs:
 
   create-pr:
     needs: [prepare, test]
-    if: ${{ github.event_name != 'pull_request' && needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true' && needs.test.result == 'success' }}
+    if: ${{ github.event_name != 'pull_request' && needs.prepare.result == 'success' && (needs.prepare.outputs.changed == 'true' || needs.prepare.outputs.changed == 'false') && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -127,6 +127,7 @@ jobs:
             exit 1
           fi
       - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.changed == 'true'
         with:
           name: security-lockfile
       - name: Create pull request

@@ -29,6 +29,8 @@ Security auto-fix workflow also runs weekly or manually on the default branch.
 It applies compatible lockfile fixes without `--force`, reports remaining npm
 audit findings, and opens or updates a pull request only after the candidate
 passes `npm ci` and the existing VS Code extension tests on Linux and Windows.
+When no lockfile update is needed, it tests the unchanged base on both platforms
+before closing an obsolete auto-fix pull request and deleting its branch.
 Pull requests, including Dependabot updates, run the same tests. Nothing is
 automatically merged.
 

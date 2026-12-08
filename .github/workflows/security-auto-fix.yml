@@ -1,98 +1,153 @@
 name: Security auto-fix
 
 on:
+  pull_request:
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+concurrency:
+  group: security-auto-fix-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  audit-fix:
+  prepare:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
+    outputs:
+      changed: ${{ steps.fix.outputs.changed }}
+      base_sha: ${{ steps.fix.outputs.base_sha }}
+      audit_summary: ${{ steps.audit.outputs.summary }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Apply npm audit fixes
+          cache: npm
+      - name: Apply compatible lockfile fixes
+        id: fix
+        run: |
+          set +e
+          npm audit fix --package-lock-only --ignore-scripts --json > "$RUNNER_TEMP/audit-fix.json"
+          status=$?
+          set -e
+          node -e "const r = require(process.argv[1]); if (r.error || !r.audit || !r.audit.metadata) { console.error(r.error || 'Invalid audit fix response'); process.exit(1); }" "$RUNNER_TEMP/audit-fix.json"
+          if [ "$status" -gt 1 ]; then
+            echo "npm audit fix failed with exit code $status"
+            exit "$status"
+          fi
+          git diff --exit-code -- package.json
+          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if git diff --quiet -- package-lock.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Report remaining vulnerabilities
         id: audit
-        continue-on-error: true
         run: |
           set +e
-          npm audit fix --package-lock-only 2>&1 | tee audit.log
-          audit_status=${PIPESTATUS[0]}
-          echo "audit_exit=$audit_status" >> "$GITHUB_OUTPUT"
-          exit 0
+          npm audit --json > "$RUNNER_TEMP/audit.json"
+          status=$?
+          set -e
+          if [ "$status" -gt 1 ]; then
+            echo "npm audit failed with exit code $status"
+            exit "$status"
+          fi
+          summary=$(node -e "const r = require(process.argv[1]); if (r.error || !r.metadata || !r.metadata.vulnerabilities) { console.error(r.error || 'Invalid audit response'); process.exit(1); } const v = r.metadata.vulnerabilities; console.log('critical: ' + v.critical + ', high: ' + v.high + ', moderate: ' + v.moderate + ', low: ' + v.low);" "$RUNNER_TEMP/audit.json")
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          echo "Remaining npm audit vulnerabilities: $summary" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload candidate lockfile
+        if: steps.fix.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-lockfile
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Install updated lockfile
-        run: npm install --no-audit --no-fund
+  test:
+    needs: prepare
+    if: ${{ always() && (github.event_name == 'pull_request' || (needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true')) }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || needs.prepare.outputs.base_sha }}
+          persist-credentials: false
+      - name: Download candidate lockfile
+        if: github.event_name != 'pull_request'
+        uses: actions/download-artifact@v4
+        with:
+          name: security-lockfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Run VS Code extension tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm test
+      - name: Run VS Code extension tests (Windows)
+        if: runner.os == 'Windows'
+        run: npm test
 
-      - name: Run extension tests
-        id: test
-        continue-on-error: true
+  create-pr:
+    needs: [prepare, test]
+    if: ${{ github.event_name != 'pull_request' && needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true' && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Check tested base revision
+        env:
+          TESTED_BASE: ${{ needs.prepare.outputs.base_sha }}
         run: |
-          set +e
-          npm test -- --reporter dot 2>&1 | tee test.log
-          test_status=${PIPESTATUS[0]}
-          echo "test_exit=$test_status" >> "$GITHUB_OUTPUT"
-          exit 0
-
-      - name: Write job summary
-        if: always()
-        run: |
-          {
-            echo "## Security auto-fix summary"
-            echo "- Audit exit: ${{ steps.audit.outputs.audit_exit || '0' }}"
-            echo "- Test exit: ${{ steps.test.outputs.test_exit || '0' }}"
-            echo "- Branch: chore/security-audit-fixes"
-            echo ""
-            echo "### Test log"
-            echo '```text'
-            tail -n 50 test.log || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
+          if [ "$(git rev-parse HEAD)" != "$TESTED_BASE" ]; then
+            echo "Default branch changed after testing; rerun the workflow."
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: security-lockfile
       - name: Create pull request
-        if: ${{ steps.test.outputs.test_exit == '0' }}
         uses: peter-evans/create-pull-request@v6
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
           branch: chore/security-audit-fixes
           base: ${{ github.event.repository.default_branch }}
           delete-branch: true
+          add-paths: package-lock.json
           commit-message: 'chore: apply npm security audit fixes'
           title: 'chore: apply npm security audit fixes'
           body: |
             ## Security update
 
-            This PR was generated automatically by the security auto-fix workflow.
+            This PR contains compatible lockfile updates from `npm audit fix --package-lock-only` without `--force`.
+            The candidate passed `npm ci` and the existing VS Code extension tests on Linux and Windows.
+            These tests currently contain only a sample assertion, not GUI behavior coverage.
 
-            - `npm audit fix --package-lock-only` was attempted
-            - `npm test -- --reporter dot` was executed
-            - validation details are included in the workflow summary
+            Remaining npm audit vulnerabilities: ${{ needs.prepare.outputs.audit_summary }}
 
-            ### Summary
-            - Audit exit code: `${{ steps.audit.outputs.audit_exit || '0' }}`
-            - Test exit code: `${{ steps.test.outputs.test_exit || '0' }}`
-            - Validation result: `pass`
+            [Validation run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            (tested base: `${{ needs.prepare.outputs.base_sha }}`).
 
-            Please review the dependency changes and the test result before merging.
-
-      - name: Fail workflow when tests fail
-        if: ${{ steps.test.outputs.test_exit != '0' }}
-        run: |
-          echo "Validation failed; no PR will be created."
-          exit 1
+            Review the dependency changes and remaining alerts before merging. No automatic merge is configured.

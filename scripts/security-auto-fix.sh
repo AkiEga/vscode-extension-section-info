@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export DEBIAN_FRONTEND=noninteractive
-
 if ! command -v xvfb-run >/dev/null 2>&1; then
-  sudo apt-get update
-  sudo apt-get install -y xvfb imagemagick
+  echo "xvfb-run is required to run the VS Code tests on Linux." >&2
+  exit 1
+fi
+
+audit_report=$(mktemp)
+trap 'rm -f "$audit_report"' EXIT
+
+set +e
+npm audit fix --package-lock-only --ignore-scripts --json > "$audit_report"
+audit_status=$?
+set -e
+node -e "const fs = require('fs'); const r = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); if (r.error || !r.audit || !r.audit.metadata) { console.error(r.error || 'Invalid audit fix response'); process.exit(1); }" "$audit_report"
+if [ "$audit_status" -gt 1 ]; then
+  echo "npm audit fix failed with exit code $audit_status" >&2
+  exit "$audit_status"
 fi
 
 npm ci --no-audit --no-fund
-npm audit fix --package-lock-only || true
-npm install --no-audit --no-fund
-mkdir -p artifacts
-Xvfb :99 -screen 0 1280x1024x24 >/tmp/xvfb.log 2>&1 &
-XVFB_PID=$!
-trap 'kill "$XVFB_PID" >/dev/null 2>&1 || true' EXIT
-export DISPLAY=:99
-npm test -- --reporter dot || true
-import -window root artifacts/vscode-snapshot.png || convert -size 1280x1024 xc:white artifacts/vscode-snapshot.png
-ls -l artifacts
+xvfb-run -a npm test

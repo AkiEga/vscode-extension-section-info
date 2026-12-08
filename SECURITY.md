@@ -19,3 +19,29 @@ Use this section to tell people how to report a vulnerability.
 Tell them where to go, how often they can expect to get an update on a
 reported vulnerability, what to expect if the vulnerability is accepted or
 declined, etc.
+
+## Dependency updates
+
+Dependabot monitors npm dependencies and opens version update pull requests.
+Enable Dependabot security updates in repository settings to also receive
+security update pull requests for alerts. The
+Security auto-fix workflow also runs weekly or manually on the default branch.
+It applies compatible lockfile fixes without `--force`, reports remaining npm
+audit findings, and opens or updates a pull request only after the candidate
+passes `npm ci` and the existing VS Code extension tests on Linux and Windows.
+When no lockfile update is needed, it tests the unchanged base on both platforms
+before closing an obsolete auto-fix pull request and deleting its branch.
+Pull requests, including Dependabot updates, run the same tests. Nothing is
+automatically merged.
+
+The current extension test suite contains only a sample assertion: launching
+VS Code is not a GUI behavior test or a guarantee of extension functionality.
+Reviewers should inspect the changes and remaining Dependabot alerts. GitHub
+Actions must be allowed to create pull requests; a pull request created with
+`GITHUB_TOKEN` does not automatically trigger another workflow run. The two
+platform checks performed before creation are recorded in the originating
+workflow run. If the default branch changes during validation, rerun the
+workflow.
+
+For local Linux testing, `scripts/security-auto-fix.sh` requires Node.js, npm
+and `xvfb-run`. It updates the lockfile and propagates install and test failures.

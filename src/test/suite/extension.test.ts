@@ -12,6 +12,7 @@ suite('Copy selection integration', function () {
 	let originalClipboard: string;
 
 	suiteSetup(async () => {
+		assert.strictEqual(vscode.workspace.getConfiguration('chat').get<boolean>('disableAIFeatures'), true);
 		const formats = vscode.workspace.getConfiguration().get<unknown[]>('section-info.output.formats');
 		assert.deepStrictEqual(formats, [], 'Integration test requires the default output format');
 

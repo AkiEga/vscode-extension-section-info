@@ -13,7 +13,12 @@ async function main() {
 		const extensionTestsPath = path.resolve(__dirname, './suite/index');
 
 		// Download VS Code, unzip it and run the integration test
-		await runTests({ version: process.env.VSCODE_TEST_VERSION || '1.146.0', extensionDevelopmentPath, extensionTestsPath });
+		await runTests({
+			version: process.env.VSCODE_TEST_VERSION || '1.146.0',
+			extensionDevelopmentPath,
+			extensionTestsPath,
+			launchArgs: ['--disable-extensions']
+		});
 	} catch (err) {
 		console.error('Failed to run tests', err);
 		process.exit(1);

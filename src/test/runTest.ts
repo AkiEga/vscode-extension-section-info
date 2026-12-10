@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import { runTests } from '@vscode/test-electron';
@@ -11,14 +13,23 @@ async function main() {
 		// The path to test runner
 		// Passed to --extensionTestsPath
 		const extensionTestsPath = path.resolve(__dirname, './suite/index');
+		const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'section-info-vscode-test-'));
 
-		// Download VS Code, unzip it and run the integration test
-		await runTests({
-			version: process.env.VSCODE_TEST_VERSION || '1.146.0',
-			extensionDevelopmentPath,
-			extensionTestsPath,
-			launchArgs: ['--disable-extensions']
-		});
+		try {
+			const userSettingsDir = path.join(userDataDir, 'User');
+			fs.mkdirSync(userSettingsDir);
+			fs.writeFileSync(path.join(userSettingsDir, 'settings.json'), '{\n  "chat.disableAIFeatures": true\n}\n');
+
+			// Download VS Code, unzip it and run the integration test with isolated user settings.
+			await runTests({
+				version: process.env.VSCODE_TEST_VERSION || '1.146.0',
+				extensionDevelopmentPath,
+				extensionTestsPath,
+				launchArgs: ['--disable-extensions', `--user-data-dir=${userDataDir}`]
+			});
+		} finally {
+			fs.rmSync(userDataDir, { recursive: true, force: true });
+		}
 	} catch (err) {
 		console.error('Failed to run tests', err);
 		process.exit(1);

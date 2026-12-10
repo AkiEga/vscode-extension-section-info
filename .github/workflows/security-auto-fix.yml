@@ -119,11 +119,21 @@ jobs:
         with:
           node-version: '20'
       - run: npm ci --no-audit --no-fund
-      - name: Run VS Code extension tests (Linux)
+      - name: Run minimum VS Code extension tests (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm test
-      - name: Run VS Code extension tests (Windows)
+      - name: Run minimum VS Code extension tests (Windows)
         if: runner.os == 'Windows'
+        run: npm test
+      - name: Run latest stable VS Code extension tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          VSCODE_TEST_VERSION: stable
+        run: xvfb-run -a npm test
+      - name: Run latest stable VS Code extension tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          VSCODE_TEST_VERSION: stable
         run: npm test
 
   verify-pr-result:
@@ -157,7 +167,7 @@ jobs:
             echo "- PR: #$PR_NUMBER"
             echo "- Tested head: \`$HEAD_SHA\`"
             echo "- Base at verification: \`$BASE_SHA\`"
-            echo "- Windows and Linux tests passed for the PR head."
+            echo "- Windows and Linux tests passed for the PR head on minimum and latest stable VS Code."
             echo "- This is not a PR check and does not test the merge commit."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -247,11 +257,21 @@ jobs:
           node-version: '20'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Run VS Code extension tests (Linux)
+      - name: Run minimum VS Code extension tests (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm test
-      - name: Run VS Code extension tests (Windows)
+      - name: Run minimum VS Code extension tests (Windows)
         if: runner.os == 'Windows'
+        run: npm test
+      - name: Run latest stable VS Code extension tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          VSCODE_TEST_VERSION: stable
+        run: xvfb-run -a npm test
+      - name: Run latest stable VS Code extension tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          VSCODE_TEST_VERSION: stable
         run: npm test
 
   create-pr:
@@ -291,8 +311,8 @@ jobs:
             ## Security update
 
             This PR contains compatible lockfile updates from `npm audit fix --package-lock-only` without `--force`.
-            The candidate passed `npm ci` and the existing VS Code extension tests on Linux and Windows.
-            These tests currently contain only a sample assertion, not GUI behavior coverage.
+            The candidate passed `npm ci` and the existing VS Code extension tests on Linux and Windows with minimum and latest stable VS Code.
+            The extension-host test checks copying a selection to the clipboard; it does not cover all GUI behavior.
 
             Remaining npm audit vulnerabilities: ${{ needs.prepare.outputs.audit_summary }}
 

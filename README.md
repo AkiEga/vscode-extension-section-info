@@ -3,6 +3,13 @@ This extension support to copy selected section information to clipboard.
   
 ![demo.gif](./doc/image/demo.gif)
 
+## Requirements
+
+Visual Studio Code 1.146.0 or later.
+
+The extension tests use VS Code 1.146.0 by default. Set
+`VSCODE_TEST_VERSION=stable` to test the latest stable release instead.
+
 ## Setting
 ### Detail info
 You can set the below item in settings.json
